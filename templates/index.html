@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WinPulse Live Predictor</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=Bebas+Neue&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}" />
+</head>
+<body>
+  <div class="background-glow"></div>
+  <main class="shell">
+    <section class="hero">
+      <p class="eyebrow">LIVE IPL WIN ENGINE</p>
+      <h1>WinPulse</h1>
+      <p class="subtitle">Situation-driven win probability with auto-generated over-by-over simulation.</p>
+      <div class="status-chip" id="statusChip">Checking backend...</div>
+    </section>
+
+    <nav class="tabs" aria-label="Main sections">
+      <button type="button" class="tab-btn active" data-tab-target="simulationTab">Simulation</button>
+      <button type="button" class="tab-btn" data-tab-target="liveTab">Live</button>
+    </nav>
+
+    <section id="simulationTab" class="tab-panel active">
+
+    <section class="panel input-panel">
+      <h2>Match State</h2>
+      <div class="preset-row">
+        <span>Quick presets</span>
+        <button type="button" class="preset-btn" data-preset="balanced">Balanced Chase</button>
+        <button type="button" class="preset-btn" data-preset="pressure">High Pressure</button>
+        <button type="button" class="preset-btn" data-preset="collapse">Late Collapse</button>
+      </div>
+      <form id="predictForm">
+        <div class="grid-2">
+          <label>
+            Batting Team
+            <select id="batting_team" required>
+              {% for t in teams %}
+              <option value="{{ t }}">{{ t }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>
+            Bowling Team
+            <select id="bowling_team" required>
+              {% for t in teams %}
+              <option value="{{ t }}" {% if loop.index0 == 1 %}selected{% endif %}>{{ t }}</option>
+              {% endfor %}
+            </select>
+          </label>
+        </div>
+
+        <label>
+          City
+          <select id="city" required>
+            {% for c in cities %}
+            <option value="{{ c }}">{{ c }}</option>
+            {% endfor %}
+          </select>
+        </label>
+
+        <div class="grid-3">
+          <label>Target <input id="target" type="number" min="1" value="180" required /></label>
+          <label>Runs Scored <input id="runs_scored" type="number" min="0" value="100" required /></label>
+          <label>Balls Bowled <input id="balls_bowled" type="number" min="0" max="120" value="90" required /></label>
+          <label>Wickets Fallen <input id="wickets_fallen" type="number" min="0" max="10" value="6" required /></label>
+          <label>Wickets Last 18 Balls <input id="wickets_last_18_balls" type="number" min="0" max="10" value="2" required /></label>
+          <label>Random Seed (optional) <input id="seed" type="number" min="0" placeholder="42" /></label>
+        </div>
+
+        <div class="snapshot" id="snapshot">
+          <div class="snapshot-card">
+            <span>Runs Left</span>
+            <strong id="snapRunsLeft">-</strong>
+          </div>
+          <div class="snapshot-card">
+            <span>Balls Left</span>
+            <strong id="snapBallsLeft">-</strong>
+          </div>
+          <div class="snapshot-card">
+            <span>Wickets Left</span>
+            <strong id="snapWktsLeft">-</strong>
+          </div>
+          <div class="snapshot-card">
+            <span>Req RR</span>
+            <strong id="snapReqRR">-</strong>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button type="submit" class="btn-primary">Predict</button>
+          <button type="button" id="simulateBtn" class="btn-secondary">Auto Simulate 100x</button>
+        </div>
+      </form>
+      <p class="form-error" id="formError"></p>
+    </section>
+
+    <section class="panel output-panel">
+      <h2>Win Probability</h2>
+      <div class="bars">
+        <div>
+          <div class="bar-label"><span id="battingName">Batting</span> <strong id="battingPct">-</strong></div>
+          <div class="bar-track"><div id="battingBar" class="bar-fill batting"></div></div>
+        </div>
+        <div>
+          <div class="bar-label"><span id="bowlingName">Bowling</span> <strong id="bowlingPct">-</strong></div>
+          <div class="bar-track"><div id="bowlingBar" class="bar-fill bowling"></div></div>
+        </div>
+      </div>
+      <div class="meta" id="metaSummary">No prediction yet.</div>
+    </section>
+
+    <section class="panel chart-panel">
+      <h2>Over-by-Over Simulation</h2>
+      <div class="meta" id="simSummary">Run simulation to generate charts.</div>
+      <div class="meta" id="batchSummary">Batch summary will appear here.</div>
+      <div class="sim-final" id="simFinalSummary">Final simulation result will appear here.</div>
+      <div class="chart-grid">
+        <div class="chart-card">
+          <h3>Win % Trend (Line)</h3>
+          <canvas id="lineChart" height="250"></canvas>
+        </div>
+        <div class="chart-card">
+          <h3>Over Runs/Wickets (Bar)</h3>
+          <canvas id="barChart" height="250"></canvas>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table id="simTable">
+          <thead>
+            <tr>
+              <th>Step</th>
+              <th>Overs</th>
+              <th>Over Runs</th>
+              <th>Over Wkts</th>
+              <th>Score</th>
+              <th>Runs Left</th>
+              <th>Balls Left</th>
+              <th>Bat Win %</th>
+            </tr>
+          </thead>
+          <tbody id="simTableBody">
+            <tr><td colspan="8">No simulation yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+    </section>
+
+    <section id="liveTab" class="tab-panel">
+      <section class="panel live-panel">
+        <div class="live-head">
+          <h2>Live Matches</h2>
+          <button type="button" id="liveRefreshBtn" class="btn-secondary">Refresh Live</button>
+        </div>
+        <div class="meta" id="liveMeta">Loading live matches...</div>
+        <div class="live-list" id="liveMatchesList">
+          <div class="live-empty">No live matches loaded yet.</div>
+        </div>
+      </section>
+
+      <section class="panel live-panel demo-panel">
+        <div class="live-head">
+          <h2>Demo Scenarios</h2>
+        </div>
+        <div class="meta">Always-visible examples for both innings states.</div>
+        <div class="live-list" id="demoMatchesList">
+          <div class="live-empty">Loading demo scenarios...</div>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>
