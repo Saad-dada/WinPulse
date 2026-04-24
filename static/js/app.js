@@ -321,7 +321,7 @@ function formatLiveScore(match) {
 }
 
 function renderLiveMatches(data) {
-  const matches = data.matches || [];
+  const matches = (data.matches || []).filter((m) => !m.is_demo);
   currentLiveMatches = matches;
   if (!matches.length) {
     const message = data.error ? `No live matches. ${data.error}` : "No live matches currently listed.";
@@ -331,7 +331,10 @@ function renderLiveMatches(data) {
 
   liveMatchesList.innerHTML = matches.map((m, idx) => {
     const isFirstInnings = String(m.innings_phase || "") === "first_innings";
-    const useMatchButton = isFirstInnings
+    const isCompleted = String(m.innings_phase || "") === "completed";
+    const useMatchButton = isCompleted
+      ? ""
+      : isFirstInnings
       ? `<button type="button" class="btn-secondary live-use-btn" data-live-index="${idx}" disabled title="Use Match is available only during chase innings">Use Match (2nd innings only)</button>`
       : `<button type="button" class="btn-secondary live-use-btn" data-live-index="${idx}">Use Match</button>`;
 
@@ -389,7 +392,10 @@ function renderDemoMatches(matches) {
 
   demoMatchesList.innerHTML = items.map((m, idx) => {
     const isFirstInnings = String(m.innings_phase || "") === "first_innings";
-    const useMatchButton = isFirstInnings
+    const isCompleted = String(m.innings_phase || "") === "completed";
+    const useMatchButton = isCompleted
+      ? ""
+      : isFirstInnings
       ? `<button type="button" class="btn-secondary live-use-btn demo-use-btn" data-demo-index="${idx}" disabled title="Use Match is available only during chase innings">Use Match (2nd innings only)</button>`
       : `<button type="button" class="btn-secondary live-use-btn demo-use-btn" data-demo-index="${idx}">Use Match</button>`;
 
@@ -424,7 +430,8 @@ async function loadLiveMatches(force = false) {
 
     const ts = data.fetched_at_unix ? new Date(data.fetched_at_unix * 1000).toLocaleTimeString() : "-";
     const quality = matchesHasDemo(data.matches) ? "Demo shown" : "Live source";
-    liveMeta.textContent = `Source ${data.source || "Cricbuzz"} | ${data.count || 0} matches | ${quality} | Updated ${ts}`;
+    const visibleLiveCount = currentLiveMatches.length;
+    liveMeta.textContent = `Source ${data.source || "Cricbuzz"} | ${visibleLiveCount} matches | ${quality} | Updated ${ts}`;
   } catch (err) {
     liveMeta.textContent = "Live matches unavailable right now.";
     liveMatchesList.innerHTML = `<div class="live-empty">Could not load live matches: ${err.message}</div>`;
@@ -579,6 +586,10 @@ liveMatchesList.addEventListener("click", async (e) => {
   if (Number.isNaN(idx) || !currentLiveMatches[idx]) return;
 
   const selected = currentLiveMatches[idx];
+  if (String(selected.innings_phase || "") === "completed") {
+    formError.textContent = "Use Match is disabled because this match is completed.";
+    return;
+  }
   if (String(selected.innings_phase || "") === "first_innings") {
     formError.textContent = "Use Match is disabled during 1st innings. Please wait for chase innings.";
     return;
@@ -611,6 +622,10 @@ demoMatchesList.addEventListener("click", (e) => {
   if (Number.isNaN(idx) || !currentDemoMatches[idx]) return;
 
   const selected = currentDemoMatches[idx];
+  if (String(selected.innings_phase || "") === "completed") {
+    formError.textContent = "Use Match is disabled because this match is completed.";
+    return;
+  }
   if (String(selected.innings_phase || "") === "first_innings") {
     formError.textContent = "Use Match is disabled during 1st innings. Please choose chase innings demo.";
     return;

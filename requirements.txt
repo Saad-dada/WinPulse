@@ -1,8 +1,7 @@
 Flask
 numpy
-pandas
-scikit-learn
-xgboost
+scikit-learn==1.5.2
+xgboost==1.7.6
 joblib
 requests
 beautifulsoup4

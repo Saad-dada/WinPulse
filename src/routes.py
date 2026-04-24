@@ -1,5 +1,6 @@
 from flask import Blueprint, jsonify, render_template, request
 
+from .config import MODEL_DIR, STRICT_MODEL_PARITY
 from .engine import WinPulseService
 from .live_matches import get_live_matches
 
@@ -21,6 +22,8 @@ def build_api_blueprint(service: WinPulseService):
                 "model_loaded": service.store.model is not None,
                 "model_version": service.store.metadata.get("version"),
                 "feature_order": service.store.feature_order,
+                "model_dir": str(MODEL_DIR),
+                "strict_model_parity": STRICT_MODEL_PARITY,
             }
         )
 

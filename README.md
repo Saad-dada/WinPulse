@@ -32,7 +32,7 @@ WinPulse is an IPL win probability web app built with Flask, XGBoost, and a cali
 - templates/index.html: UI markup and layout
 - static/css/styles.css: UI styling
 - static/js/app.js: frontend behavior, API calls, charts, and summaries
-- model/model_metadata.json: current IPL team and city metadata
+- model/v2/model_metadata.json: active metadata (default model version)
 - requirements.txt: Python dependencies
 
 ## Quick start
@@ -60,6 +60,36 @@ python app.py
 4. Open in browser
 
 http://127.0.0.1:5000
+
+## Model selection (no code change required)
+
+By default, the app loads artifacts from model/v2.
+
+You can override this at runtime with environment variables:
+
+- WINPULSE_MODEL_VERSION: loads from model/<version> (for example v1 or v2)
+- WINPULSE_MODEL_DIR: explicit folder path (absolute or workspace-relative). This has higher priority than WINPULSE_MODEL_VERSION.
+- WINPULSE_STRICT_MODEL_PARITY: if set to 1, only calibrated model predict_proba path is allowed (no compatibility fallback).
+
+Windows PowerShell examples:
+
+```powershell
+$env:WINPULSE_MODEL_VERSION = "v1"
+python app.py
+```
+
+```powershell
+$env:WINPULSE_MODEL_DIR = "model/v2"
+python app.py
+```
+
+```powershell
+$env:WINPULSE_MODEL_DIR = "model/v2"
+$env:WINPULSE_STRICT_MODEL_PARITY = "1"
+python app.py
+```
+
+Use strict parity mode when you need local output to match Colab inference behavior as closely as possible. If strict mode fails, align library versions first (especially scikit-learn and xgboost).
 
 ## How prediction works
 
@@ -99,11 +129,14 @@ WinPulse supports two simulation paths:
 2. Randomized simulation
 - The engine generates over outcomes under pressure-aware logic.
 - Optional seed enables reproducible runs.
+- A hard calibration rule samples a target winner per run from the initial model probability,
+  then applies a gradual symmetric steering signal so batch outcomes stay closer to projected probability bands.
 
 UI behavior:
 
 - Auto Simulate runs randomized simulation multiple times (default 100 runs)
 - Summary shows batting wins and percent, min and max final probabilities, and a 95 percent confidence interval for simulated win rate
+- Batch final win rate is expected to be closer to initial projected probability than unconstrained Monte Carlo
 
 ## Live matches
 
@@ -230,7 +263,7 @@ python -m pip install -r requirements.txt
 
 2. Model loading or sklearn version warnings
 
-- Saved artifacts are most compatible with scikit-learn 1.6.1
+- If deployed with xgboost 1.7.6 (for smaller serverless bundles), use scikit-learn 1.5.2 to avoid sklearn tag compatibility issues.
 - If warnings appear but endpoints work, they can be non-fatal in development
 
 3. Live matches look stale

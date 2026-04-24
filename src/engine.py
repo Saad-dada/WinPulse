@@ -2,7 +2,8 @@ from collections import deque
 import random
 from typing import Any
 
-import pandas as pd
+import numpy as np
+import xgboost as xgb
 
 from .artifacts import ArtifactStore
 from .config import REQUIRED_FEATURE_ORDER
@@ -18,12 +19,17 @@ def to_overs_notation(balls_bowled: int) -> str:
     return f"{completed_overs}.{balls_in_over}"
 
 
-def compute_rrr_smoothed(runs_left: float, balls_left: int, progress_ratio: float) -> float:
+def compute_rrr_smoothed(target: float, runs_left: float, balls_bowled: int, balls_left: int) -> float:
     if balls_left <= 0:
-        return 0.0 if runs_left <= 0 else 36.0
-    raw_rrr = (runs_left / balls_left) * 6.0
-    damp_factor = 0.35 + (0.65 * progress_ratio)
-    return round(raw_rrr * damp_factor, 4)
+        rrr = 99.0
+    else:
+        rrr = runs_left / (balls_left / 6.0)
+
+    progress = balls_bowled / 60.0
+    if progress < 1.0:
+        base_rrr = target / 20.0
+        return (rrr * progress) + (base_rrr * (1.0 - progress))
+    return rrr
 
 
 def compute_pressure_index(rrr_smoothed: float, wickets_fallen: int, progress_ratio: float) -> float:
@@ -90,7 +96,7 @@ class WinPulseService:
         progress_ratio = balls_bowled / 120.0
 
         crr = (runs_scored / overs_done) if overs_done > 0 else 0.0
-        rrr_smoothed = compute_rrr_smoothed(runs_left, balls_left, progress_ratio)
+        rrr_smoothed = compute_rrr_smoothed(state["target"], runs_left, balls_bowled, balls_left)
         run_rate_diff = crr - rrr_smoothed
 
         over_num = balls_bowled // 6
@@ -119,65 +125,82 @@ class WinPulseService:
         }
 
     def predict_state_probability(self, state: dict[str, Any]) -> tuple[float, dict[str, float]]:
-        if state["runs_left"] <= 0:
-            return 1.0, self.make_feature_dict(state)
-        if state["balls_left"] <= 0 or state["wickets_left"] <= 0:
-            return 0.0, self.make_feature_dict(state)
-
         feature_map = self.make_feature_dict(state)
-        row = pd.DataFrame(
-            [[feature_map[name] for name in self.store.feature_order]],
-            columns=self.store.feature_order,
-        )
+        row = np.array([[feature_map[name] for name in self.store.feature_order]], dtype=float)
 
-        # Compatibility fallback: some environments fail on old sklearn pickles
-        # with "super object has no attribute __sklearn_tags__".
         try:
             proba = float(self.store.model.predict_proba(row)[0][1])
-        except AttributeError as exc:
-            if "__sklearn_tags__" not in str(exc):
+        except Exception as exc:
+            # Some sklearn/xgboost runtime combinations fail for calibrated wrappers
+            # (for example __sklearn_tags__ / classes_ issues). Fall back to base estimator.
+            msg = str(exc)
+            compatibility_markers = ("__sklearn_tags__", "classes_", "XGBClassifier")
+            if not any(marker in msg for marker in compatibility_markers):
                 raise
 
             base_model = getattr(self.store.model, "estimator", None)
             if base_model is None or not hasattr(base_model, "predict_proba"):
                 raise RuntimeError(
-                    "Model compatibility issue: calibrated model failed and base estimator unavailable. "
-                    "Install pinned versions from requirements.txt (scikit-learn==1.6.1)."
+                    "Model compatibility issue: calibrated model failed and base estimator unavailable."
                 ) from exc
 
-            proba = float(base_model.predict_proba(row)[0][1])
+            # Backfill legacy attributes expected by some pickled XGBoost estimators.
+            if not hasattr(base_model, "use_label_encoder"):
+                setattr(base_model, "use_label_encoder", False)
 
-        return clamp(proba, 0.0, 1.0), feature_map
+            try:
+                proba = float(base_model.predict_proba(row)[0][1])
+            except Exception:
+                # Final fallback: use raw booster prediction for legacy deserialized models.
+                if not hasattr(base_model, "get_booster"):
+                    raise
+                dmatrix = xgb.DMatrix(row, feature_names=self.store.feature_order)
+                booster_pred = base_model.get_booster().predict(dmatrix)
+                proba = float(booster_pred[0])
 
-    def random_over_outcome(self, state: dict[str, Any], rng: random.Random) -> tuple[int, int]:
+        return proba, feature_map
+
+    def random_over_outcome(
+        self,
+        state: dict[str, Any],
+        rng: random.Random,
+        calibration_sign: int = 0,
+    ) -> tuple[int, int]:
         runs_left = state["runs_left"]
         balls_left = max(state["balls_left"], 1)
         wickets_left = state["wickets_left"]
         balls_in_over = min(6, balls_left)
 
-        req_per_ball = runs_left / balls_left
-        req_per_over = req_per_ball * 6.0
-        pressure = clamp((req_per_over - 8.0) / 6.0, 0.0, 1.5)
-        fragility = clamp((10.0 - wickets_left) / 10.0, 0.0, 1.0)
+        req_per_over = (runs_left / balls_left) * 6.0
 
-        # Runs model: blend required rate pressure with game context so "balanced" chases
-        # don't collapse too often while keeping over totals realistic.
-        death_boost = 1.0 if balls_left <= 24 else 0.0
-        context_baseline = 6.6 + (2.4 * pressure) + (1.8 * death_boost) - (1.6 * fragility)
-        expected_runs = (0.55 * req_per_over) + (0.45 * context_baseline)
-
-        # Use current model confidence as a small bias toward/against successful chase pace.
+        # Use model probability as a symmetric tilt only (no fixed batting uplift).
         p_now, _ = self.predict_state_probability(state)
-        expected_runs += (p_now - 0.5) * 2.4
+        confidence = (p_now - 0.5) * 2.0
 
-        expected_runs = clamp(expected_runs, 3.5, 14.8)
-        noise = rng.gauss(0.0, 1.8 + (0.5 * pressure))
+        # Hard calibration: each simulation samples a target winner from initial probability.
+        # As innings progresses, gently steer toward that sampled outcome.
+        progress_ratio = state["balls_bowled"] / 120.0
+        calibration_strength = 0.1 + (0.45 * progress_ratio)
+        calibrated_confidence = clamp(confidence + (calibration_sign * calibration_strength), -1.0, 1.0)
+        calibrated_p = (calibrated_confidence + 1.0) / 2.0
+
+        # At p=0.5, expected pace is exactly required pace. Above/below 0.5 shifts equally.
+        pace_multiplier = 0.65 + (0.7 * calibrated_p)  # [0.65, 1.35]
+        expected_runs = clamp(req_per_over * pace_multiplier, 1.0, 16.0)
+
+        # More uncertainty around 50-50 states; less at extremes.
+        uncertainty = 1.9 - (0.9 * abs(calibrated_confidence))
+        noise = rng.gauss(0.0, max(0.8, uncertainty))
         runs = int(round(expected_runs + noise))
-        max_over_runs = 20 if pressure < 1.2 else 24
+        max_over_runs = 20
         runs = int(clamp(runs, 0, min(max_over_runs, runs_left + 4)))
 
-        # Wicket model: pressure and fragility increase dismissal chance but avoid over-collapses.
-        ball_wicket_prob = clamp(0.015 + (0.03 * pressure) + (0.015 * fragility), 0.008, 0.09)
+        # Wicket model is also symmetric around p=0.5.
+        pressure = clamp((req_per_over - 8.0) / 8.0, 0.0, 1.0)
+        fragility = clamp((10.0 - wickets_left) / 10.0, 0.0, 1.0)
+        ball_wicket_prob = 0.02 + (0.03 * pressure) + (0.02 * fragility) + (0.03 * (0.5 - calibrated_p))
+        ball_wicket_prob = clamp(ball_wicket_prob, 0.006, 0.11)
+
         wickets = 0
         for _ in range(balls_in_over):
             if wickets >= wickets_left:
@@ -185,8 +208,7 @@ class WinPulseService:
             if rng.random() < ball_wicket_prob:
                 wickets += 1
 
-        # In normal overs, 0-1 wickets should dominate; 2+ only under high pressure.
-        over_wicket_cap = 1 if pressure < 0.9 else 2
+        over_wicket_cap = 1 if pressure < 0.75 else 2
         wickets = int(clamp(wickets, 0, min(wickets_left, over_wicket_cap, balls_in_over)))
         return runs, wickets
 
@@ -219,9 +241,14 @@ class WinPulseService:
         seed_value = payload.get("seed")
         rng = random.Random(seed_value)
 
+        # Sample a target winner for this run from initial projected probability.
+        # Over many runs, this keeps final win-rate near the projected band.
+        target_batting_win = rng.random() < initial_prob
+        calibration_sign = 1 if target_batting_win else -1
+
         generated_plan: list[dict[str, int]] = []
         while sim_state["runs_left"] > 0 and sim_state["balls_left"] > 0 and sim_state["wickets_left"] > 0:
-            r, w = self.random_over_outcome(sim_state, rng)
+            r, w = self.random_over_outcome(sim_state, rng, calibration_sign=calibration_sign)
             generated_plan.append({"runs": r, "wickets": w})
             # Advance temporary state to keep generation pressure-aware till innings end.
             balls_this_over = min(6, sim_state["balls_left"])
@@ -272,7 +299,13 @@ class WinPulseService:
             sim_state["wickets_left"] = max(10 - sim_state["wickets_fallen"], 0)
             sim_state["wickets_last_18_balls"] = int(sum(wicket_events))
 
-            p_now, _ = self.predict_state_probability(sim_state)
+            if sim_state["runs_left"] <= 0:
+                p_now = 1.0
+            elif sim_state["balls_left"] <= 0 or sim_state["wickets_left"] <= 0:
+                p_now = 0.0
+            else:
+                p_now, _ = self.predict_state_probability(sim_state)
+
             timeline.append(
                 {
                     "step": i,
@@ -287,8 +320,8 @@ class WinPulseService:
                 }
             )
 
-        final_p, _ = self.predict_state_probability(sim_state)
         if sim_state["runs_left"] <= 0:
+            final_p = 1.0
             result_status = "batting_team_won"
             winner = state["batting_team"]
             margin_type = "wickets"
@@ -299,6 +332,7 @@ class WinPulseService:
                 + (f" ({margin_secondary} balls left)" if margin_secondary > 0 else "")
             )
         elif sim_state["balls_left"] <= 0 or sim_state["wickets_left"] <= 0:
+            final_p = 0.0
             result_status = "bowling_team_won"
             winner = state["bowling_team"]
             margin_type = "runs"
@@ -306,6 +340,7 @@ class WinPulseService:
             margin_secondary = 0
             summary_text = f"{state['bowling_team']} won by {margin_value} runs"
         else:
+            final_p, _ = self.predict_state_probability(sim_state)
             result_status = "incomplete_plan"
             winner = "undecided"
             margin_type = "runs"

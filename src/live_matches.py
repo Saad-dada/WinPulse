@@ -8,6 +8,8 @@ from urllib.parse import urljoin
 import requests
 from bs4 import BeautifulSoup
 
+from .config import MODEL_DIR
+
 
 CB_LIVE_URL = "https://www.cricbuzz.com/cricket-match/live-scores"
 CB_BASE = "https://www.cricbuzz.com"
@@ -40,7 +42,7 @@ _IPL_TEAMS = {
 _MATCHUP_PATTERN = re.compile(r"\b([A-Z]{2,5})\s+vs\s+([A-Z]{2,5})\b")
 _BLOCKED_STATUS_WORDS = ("preview", "open match", "start time")
 _CHASE_STATUS_PATTERN = re.compile(r"\bneed\s+\d+\s+off\s+\d+b\b", re.IGNORECASE)
-_MODEL_METADATA_PATH = Path(__file__).resolve().parents[1] / "model" / "model_metadata.json"
+_MODEL_METADATA_PATH = MODEL_DIR / "model_metadata.json"
 _TEAM_ALIASES = {
     "csk": "Chennai Super Kings",
     "dc": "Delhi Capitals",
@@ -71,7 +73,8 @@ def _load_model_metadata() -> tuple[list[str], list[str]]:
     try:
         with _MODEL_METADATA_PATH.open("r", encoding="utf-8") as f:
             data = json.load(f)
-        teams = [str(x) for x in data.get("teams", [])]
+        teams_raw = data.get("teams") or data.get("batting_teams") or []
+        teams = [str(x) for x in teams_raw]
         cities = [str(x) for x in data.get("cities", [])]
         return teams, cities
     except Exception:
